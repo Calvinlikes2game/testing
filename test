@@ -1,0 +1,181 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Character Public Viewer</title>
+<style>
+  body{font-family:system-ui,Segoe UI,Roboto,Helvetica,Arial;margin:0;padding:24px;background:#f6f7fb}
+  .container{max-width:900px;margin:0 auto;background:white;padding:18px;border-radius:10px;box-shadow:0 6px 20px rgba(20,30,60,.08)}
+  h1{margin-top:0}
+  input[type=text], textarea {width:100%;font-size:14px;padding:8px;border:1px solid #ddd;border-radius:6px;box-sizing:border-box}
+  button{margin-top:8px;padding:8px 12px;border-radius:7px;border:0;background:#0b63ff;color:white;cursor:pointer}
+  .warning{background:#fff4e5;padding:8px;border-left:4px solid #ffb648;margin:12px 0;border-radius:6px}
+  .message{padding:10px;border-radius:8px;margin-bottom:8px;border:1px solid #eee}
+  .meta{font-size:12px;color:#666;margin-bottom:6px}
+  .controls{display:flex;gap:8px;align-items:center}
+  .flex{display:flex;gap:8px}
+  pre{white-space:pre-wrap;word-break:break-word}
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>Character Viewer — public messages</h1>
+  <p>Paste a character <strong>share URL</strong> or paste the exported character <strong>JSON</strong> below. The viewer will try to extract <code>customData.PUBLIC.exportedMessages</code> (the usual place to store messages for sharing).</p>
+
+  <div class="warning">
+    <strong>Privacy warning:</strong> Only use this for characters you own or have explicit permission to publish. Anything pasted here will be publicly visible if you host the page publicly.
+  </div>
+
+  <label>Character share URL (or API URL):</label>
+  <input id="urlInput" type="text" placeholder="https://... or leave blank to paste JSON below"/>
+  <div class="controls">
+    <button id="fetchBtn">Fetch URL</button>
+    <button id="clearBtn" style="background:#d0d0d0;color:#111">Clear</button>
+  </div>
+
+  <hr/>
+
+  <label>Or paste character JSON here:</label>
+  <textarea id="jsonInput" rows="8" placeholder='Paste JSON here (character export or share JSON)'></textarea>
+  <div class="controls">
+    <button id="parseBtn">Parse JSON</button>
+    <button id="downloadBtn" style="background:#2b9f2b">Download JSON</button>
+  </div>
+
+  <hr/>
+  <h2 id="titleArea">Messages</h2>
+  <div id="messagesArea">No messages loaded yet.</div>
+
+  <hr/>
+  <h3>Raw extracted JSON</h3>
+  <pre id="rawArea">--</pre>
+
+  <script>
+    // helper: safe text -> DOM (escape HTML)
+    function safeTextNode(s) {
+      const d = document.createElement('div');
+      d.textContent = s === undefined || s === null ? '' : String(s);
+      return d;
+    }
+
+    function renderMessages(msgs) {
+      const area = document.getElementById('messagesArea');
+      area.innerHTML = '';
+      if(!msgs || msgs.length === 0) {
+        area.textContent = 'No exportedMessages found.';
+        return;
+      }
+      msgs.forEach(m => {
+        const box = document.createElement('div');
+        box.className = 'message';
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        meta.appendChild(safeTextNode((m.author || 'unknown') + (m.name ? ' — ' + m.name : '') + (m.hiddenFrom ? ' (hiddenFrom: ' + JSON.stringify(m.hiddenFrom) + ')' : '')));
+        const content = document.createElement('div');
+        // keep text only — do not use innerHTML
+        content.appendChild(safeTextNode(m.content || ''));
+        box.appendChild(meta);
+        box.appendChild(content);
+        area.appendChild(box);
+      });
+    }
+
+    function showRaw(obj) {
+      document.getElementById('rawArea').textContent = JSON.stringify(obj, null, 2);
+    }
+
+    async function tryFetchUrl(url) {
+      try {
+        // naive fetch; many share links may block CORS — in that case the fetch will fail
+        const resp = await fetch(url, {credentials: 'omit'});
+        if(!resp.ok) throw new Error('HTTP ' + resp.status);
+        const text = await resp.text();
+        // try parse as JSON
+        try {
+          return JSON.parse(text);
+        } catch(e) {
+          // might be HTML page containing JSON blob; try to find a JSON object inside
+          const maybe = text.match(/\{[\s\S]*\}/);
+          if(maybe) {
+            try { return JSON.parse(maybe[0]); } catch(e2) { /* fallthrough */ }
+          }
+          throw new Error('Response not JSON');
+        }
+      } catch (err) {
+        throw err;
+      }
+    }
+
+    function extractExportedMessages(charObj) {
+      if(!charObj) return null;
+      // common locations to look:
+      const candidates = [
+        charObj.customData && charObj.customData.PUBLIC && charObj.customData.PUBLIC.exportedMessages,
+        charObj.character && charObj.character.customData && charObj.character.customData.PUBLIC && charObj.character.customData.PUBLIC.exportedMessages,
+        charObj.character && charObj.character.customData && charObj.character.customData.exportedMessages,
+        charObj.customData && charObj.customData.exportedMessages,
+        charObj.exportedMessages,
+        charObj.messages,
+        charObj.thread && charObj.thread.messages
+      ];
+      for(const c of candidates) if(Array.isArray(c)) return c;
+      return null;
+    }
+
+    document.getElementById('fetchBtn').addEventListener('click', async () => {
+      const url = document.getElementById('urlInput').value.trim();
+      if(!url) { alert('Enter a URL or paste JSON.'); return; }
+      document.getElementById('titleArea').textContent = 'Loading from URL...';
+      try {
+        const obj = await tryFetchUrl(url);
+        const msgs = extractExportedMessages(obj);
+        showRaw(obj);
+        renderMessages(msgs);
+        document.getElementById('titleArea').textContent = 'Messages (from URL)';
+      } catch (err) {
+        document.getElementById('titleArea').textContent = 'Messages';
+        alert('Could not fetch/parse the URL (CORS or not JSON). Try exporting the character JSON and pasting it instead.\n\nError: ' + err.message);
+        console.error(err);
+      }
+    });
+
+    document.getElementById('parseBtn').addEventListener('click', () => {
+      const text = document.getElementById('jsonInput').value.trim();
+      if(!text) { alert('Paste JSON into the box first.'); return; }
+      try {
+        const obj = JSON.parse(text);
+        const msgs = extractExportedMessages(obj);
+        showRaw(obj);
+        renderMessages(msgs);
+        document.getElementById('titleArea').textContent = 'Messages (from pasted JSON)';
+      } catch (err) {
+        alert('Invalid JSON: ' + err.message);
+      }
+    });
+
+    document.getElementById('downloadBtn').addEventListener('click', () => {
+      const text = document.getElementById('jsonInput').value.trim();
+      if(!text) { alert('Paste JSON into the box first.'); return; }
+      const blob = new Blob([text], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'character_export.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', () => {
+      document.getElementById('urlInput').value = '';
+      document.getElementById('jsonInput').value = '';
+      document.getElementById('messagesArea').innerHTML = 'No messages loaded yet.';
+      document.getElementById('rawArea').textContent = '--';
+      document.getElementById('titleArea').textContent = 'Messages';
+    });
+  </script>
+</div>
+</body>
+</html>
